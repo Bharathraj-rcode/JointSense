@@ -1,0 +1,569 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Rehab Monitor — 3D Model</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #0F1117; color: #fff; font-family: 'Segoe UI', Helvetica, sans-serif; overflow: hidden; }
+  #canvas-wrap { position: absolute; inset: 0; }
+  #ui-overlay {
+    position: absolute; top: 12px; left: 12px;
+    display: flex; flex-direction: column; gap: 8px; z-index: 10;
+    pointer-events: none;
+  }
+  .card {
+    background: rgba(26,29,39,0.92);
+    border: 0.5px solid rgba(255,255,255,0.1);
+    border-radius: 10px; padding: 10px 14px;
+    pointer-events: all; min-width: 200px;
+  }
+  .card-title { font-size: 11px; color: #888; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 6px; }
+  .metric-row { display: flex; justify-content: space-between; align-items: baseline; margin: 3px 0; }
+  .metric-row .key { font-size: 12px; color: #aaa; }
+  .metric-row .val { font-size: 16px; font-weight: 600; }
+  .badge {
+    display: inline-block; font-size: 11px; font-weight: 600;
+    padding: 3px 10px; border-radius: 20px; margin-bottom: 6px;
+  }
+  .badge.normal { background: #1D9E75; color: #fff; }
+  .badge.early  { background: #EF9F27; color: #fff; }
+  .badge.high   { background: #E24B4A; color: #fff; animation: blink 0.6s infinite; }
+  @keyframes blink { 0%,100%{opacity:1} 50%{opacity:0.5} }
+  .legend { display: flex; flex-direction: column; gap: 4px; }
+  .leg-item { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #ccc; }
+  .leg-dot  { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
+
+  #ctrl-panel {
+    position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%);
+    display: flex; gap: 10px; align-items: center; z-index: 10;
+  }
+  button {
+    background: rgba(26,29,39,0.92); color: #fff;
+    border: 0.5px solid rgba(255,255,255,0.2);
+    border-radius: 8px; padding: 8px 18px;
+    font-size: 13px; cursor: pointer; transition: background 0.2s;
+  }
+  button:hover { background: rgba(60,65,80,0.95); }
+  button.active { background: #1D9E75; border-color: #1D9E75; }
+  label.ctrl-lbl { font-size: 12px; color: #aaa; }
+  input[type=range] { accent-color: #4ECDC4; width: 110px; }
+
+  #info-box {
+    position: absolute; bottom: 14px; right: 14px;
+    background: rgba(26,29,39,0.92);
+    border: 0.5px solid rgba(255,255,255,0.1);
+    border-radius: 10px; padding: 10px 14px;
+    font-size: 11px; color: #888; z-index: 10;
+    line-height: 1.7;
+  }
+  #info-box span { color: #aaa; }
+</style>
+</head>
+<body>
+<div id="canvas-wrap"></div>
+
+<div id="ui-overlay">
+  <div class="card">
+    <div class="card-title">Fatigue status</div>
+    <div id="badge" class="badge normal">● NORMAL</div>
+    <div class="metric-row">
+      <span class="key">Joint angle</span>
+      <span class="val" id="v-angle" style="color:#4ECDC4">—</span>
+    </div>
+    <div class="metric-row">
+      <span class="key">EMG RMS</span>
+      <span class="val" id="v-rms" style="color:#FF6B6B">—</span>
+    </div>
+    <div class="metric-row">
+      <span class="key">Reps</span>
+      <span class="val" id="v-reps" style="color:#fff">0</span>
+    </div>
+    <div class="metric-row">
+      <span class="key">Baseline RMS</span>
+      <span class="val" id="v-base" style="color:#888">—</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">Component legend</div>
+    <div class="legend">
+      <div class="leg-item"><div class="leg-dot" style="background:#2B82D9"></div>ESP32 microcontroller</div>
+      <div class="leg-item"><div class="leg-dot" style="background:#1D9E75"></div>IMU1 — upper arm</div>
+      <div class="leg-item"><div class="leg-dot" style="background:#70C78A"></div>IMU2 — lower arm</div>
+      <div class="leg-item"><div class="leg-dot" style="background:#E24B4A"></div>AD8232 EMG module</div>
+      <div class="leg-item"><div class="leg-dot" style="background:#EF9F27"></div>EMG electrodes × 3</div>
+      <div class="leg-item"><div class="leg-dot" style="background:#888"></div>I2C wires</div>
+    </div>
+  </div>
+</div>
+
+<div id="ctrl-panel">
+  <button id="btn-anim" class="active" onclick="toggleAnim()">⏸ Pause</button>
+  <button onclick="resetCam()">↺ Reset camera</button>
+  <button onclick="toggleExplode()" id="btn-explode">Explode view</button>
+  <label class="ctrl-lbl">Speed</label>
+  <input type="range" id="speed-sl" min="0.2" max="3" step="0.1" value="1">
+  <label class="ctrl-lbl" id="speed-val">1.0×</label>
+</div>
+
+<div id="info-box">
+  <span>Drag</span> to orbit &nbsp;|&nbsp;
+  <span>Scroll</span> to zoom &nbsp;|&nbsp;
+  <span>Right-drag</span> to pan
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+// ── Renderer ────────────────────────────────────────────────
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+document.getElementById('canvas-wrap').appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0F1117);
+
+const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.01, 100);
+camera.position.set(0, 1.5, 4.5);
+camera.lookAt(0, 0.2, 0);
+
+// ── Lights ──────────────────────────────────────────────────
+scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+const dirL = new THREE.DirectionalLight(0xffffff, 0.9);
+dirL.position.set(3, 5, 4);
+dirL.castShadow = true;
+scene.add(dirL);
+const fillL = new THREE.DirectionalLight(0x8888ff, 0.3);
+fillL.position.set(-4, 2, -3);
+scene.add(fillL);
+
+// ── Materials ────────────────────────────────────────────────
+function mat(hex, rough=0.55, metal=0.1) {
+  return new THREE.MeshStandardMaterial({ color: hex, roughness: rough, metalness: metal });
+}
+const M = {
+  skin:    mat(0xDDA67A, 0.85, 0.0),
+  esp32:   mat(0x1A3A6A, 0.4,  0.3),
+  pcb:     mat(0x1A5C1A, 0.6,  0.1),
+  imu1:    mat(0x1D9E75, 0.35, 0.25),
+  imu2:    mat(0x2ECC71, 0.35, 0.25),
+  emg:     mat(0xC0392B, 0.4,  0.2),
+  electro: mat(0xF39C12, 0.5,  0.4),
+  wire:    mat(0x555577, 0.8,  0.0),
+  strap:   mat(0x333344, 0.9,  0.0),
+  chip:    mat(0x888888, 0.3,  0.6),
+  buzzer:  mat(0x222222, 0.7,  0.1),
+  pin:     mat(0xD4AC0D, 0.3,  0.8),
+  screen:  mat(0x0a1a2a, 0.1,  0.0),
+  led:     mat(0x00ff88, 0.2,  0.0),
+};
+
+// ── Helper: box ───────────────────────────────────────────────
+function box(w, h, d, material, x=0, y=0, z=0, rx=0, ry=0, rz=0) {
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
+  mesh.position.set(x, y, z);
+  mesh.rotation.set(rx, ry, rz);
+  mesh.castShadow = true;
+  return mesh;
+}
+function cyl(r, h, material, x=0, y=0, z=0, segs=16) {
+  const mesh = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, segs), material);
+  mesh.position.set(x, y, z);
+  mesh.castShadow = true;
+  return mesh;
+}
+function sph(r, material, x=0, y=0, z=0) {
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(r, 16, 16), material);
+  mesh.position.set(x, y, z);
+  mesh.castShadow = true;
+  return mesh;
+}
+
+// ── ARM ──────────────────────────────────────────────────────
+// Pivot for the lower arm (elbow)
+const upperArmPivot = new THREE.Group();
+scene.add(upperArmPivot);
+
+const lowerArmPivot = new THREE.Group();   // rotates at elbow
+
+// Upper arm segment (fixed)
+const upperGroup = new THREE.Group();
+upperArmPivot.add(upperGroup);
+
+// Arm cylinder (upper)
+const upperArm = cyl(0.095, 1.0, M.skin, 0, 0.5, 0, 20);
+upperGroup.add(upperArm);
+
+// Elbow ball
+const elbowBall = sph(0.105, M.skin, 0, 0, 0);
+upperGroup.add(elbowBall);
+
+// Lower arm pivot at elbow (y=0 relative to upper)
+lowerArmPivot.position.set(0, 0, 0);
+upperGroup.add(lowerArmPivot);
+
+const lowerGroup = new THREE.Group();
+lowerArmPivot.add(lowerGroup);
+
+// Lower arm cylinder
+const lowerArm = cyl(0.080, 0.95, M.skin, 0, -0.475, 0, 20);
+lowerGroup.add(lowerArm);
+
+// Wrist ball
+const wristBall = sph(0.09, M.skin, 0, -0.95, 0);
+lowerGroup.add(wristBall);
+
+// ── STRAPS ────────────────────────────────────────────────────
+function addStrap(group, y, color=0x222233) {
+  const sm = new THREE.MeshStandardMaterial({ color, roughness:0.9 });
+  for (let i = 0; i < 4; i++) {
+    const s = box(0.22, 0.025, 0.025, sm, 0, y, 0, 0, i * Math.PI/2, 0);
+    s.position.set(
+      Math.sin(i * Math.PI/2) * 0.105,
+      y,
+      Math.cos(i * Math.PI/2) * 0.105
+    );
+    group.add(s);
+  }
+}
+addStrap(upperGroup, 0.65);
+addStrap(upperGroup, 0.30);
+addStrap(lowerGroup, -0.30);
+addStrap(lowerGroup, -0.65);
+
+// ── IMU1 on upper arm ─────────────────────────────────────────
+const imu1Module = new THREE.Group();
+imu1Module.position.set(0.11, 0.45, 0);
+
+// PCB base
+const imu1Pcb = box(0.14, 0.005, 0.10, M.imu1);
+imu1Module.add(imu1Pcb);
+// Chip
+imu1Module.add(box(0.06, 0.01, 0.06, M.chip, 0, 0.0075, 0));
+// Pins
+for (let i = -2; i <= 2; i++) {
+  imu1Module.add(box(0.005, 0.015, 0.005, M.pin, i*0.018, -0.01, 0.04));
+  imu1Module.add(box(0.005, 0.015, 0.005, M.pin, i*0.018, -0.01, -0.04));
+}
+// Label indicator
+imu1Module.add(box(0.03, 0.003, 0.03, mat(0xffffff, 0.2, 0), 0, 0.008, -0.025));
+upperGroup.add(imu1Module);
+imu1Module.rotation.z = Math.PI / 2;
+
+// ── IMU2 on lower arm ─────────────────────────────────────────
+const imu2Module = new THREE.Group();
+imu2Module.position.set(0.10, -0.40, 0);
+
+const imu2Pcb = box(0.14, 0.005, 0.10, M.imu2);
+imu2Module.add(imu2Pcb);
+imu2Module.add(box(0.06, 0.01, 0.06, M.chip, 0, 0.0075, 0));
+for (let i = -2; i <= 2; i++) {
+  imu2Module.add(box(0.005, 0.015, 0.005, M.pin, i*0.018, -0.01, 0.04));
+  imu2Module.add(box(0.005, 0.015, 0.005, M.pin, i*0.018, -0.01, -0.04));
+}
+imu2Module.add(box(0.03, 0.003, 0.03, mat(0xffffff, 0.2, 0), 0, 0.008, -0.025));
+lowerGroup.add(imu2Module);
+imu2Module.rotation.z = Math.PI / 2;
+
+// ── ESP32 on upper arm ────────────────────────────────────────
+const esp32Group = new THREE.Group();
+esp32Group.position.set(-0.13, 0.55, 0);
+
+// Main board
+esp32Group.add(box(0.07, 0.008, 0.20, M.esp32));
+// Header pins
+for (let i = -4; i <= 4; i++) {
+  esp32Group.add(box(0.004, 0.012, 0.004, M.pin, 0.035, -0.008, i * 0.018));
+  esp32Group.add(box(0.004, 0.012, 0.004, M.pin, -0.035, -0.008, i * 0.018));
+}
+// Antenna stub
+esp32Group.add(box(0.012, 0.004, 0.04, mat(0x3a3a3a, 0.4, 0.6), 0, 0.006, 0.11));
+// USB port stub
+esp32Group.add(box(0.02, 0.01, 0.012, mat(0x888888, 0.3, 0.8), 0, 0.003, -0.11));
+// Status LED
+const ledMesh = sph(0.006, M.led, 0.025, 0.009, 0.06);
+esp32Group.add(ledMesh);
+// Reset button
+esp32Group.add(box(0.01, 0.006, 0.01, mat(0xdddddd, 0.5, 0), 0.02, 0.007, -0.05));
+
+upperGroup.add(esp32Group);
+esp32Group.rotation.z = Math.PI / 2;
+
+// ── AD8232 EMG module on lower arm ────────────────────────────
+const emgGroup = new THREE.Group();
+emgGroup.position.set(-0.12, -0.55, 0);
+
+emgGroup.add(box(0.07, 0.007, 0.16, M.emg));
+emgGroup.add(box(0.05, 0.01, 0.05, M.chip, 0, 0.0085, 0));
+// Header pins
+for (let i = -3; i <= 3; i++) {
+  emgGroup.add(box(0.004, 0.012, 0.004, M.pin, 0.032, -0.01, i * 0.016));
+}
+// Capacitors (small cylinders)
+emgGroup.add(cyl(0.008, 0.02, mat(0x555555, 0.5, 0.2), -0.02, 0.014, 0.04));
+emgGroup.add(cyl(0.008, 0.02, mat(0x555555, 0.5, 0.2), -0.02, 0.014, -0.04));
+lowerGroup.add(emgGroup);
+emgGroup.rotation.z = Math.PI / 2;
+
+// ── Electrodes ────────────────────────────────────────────────
+function electrode(group, x, y, z) {
+  const eg = new THREE.Group();
+  eg.add(cyl(0.022, 0.008, M.electro, 0, 0, 0));
+  eg.add(cyl(0.010, 0.012, mat(0xaaaaaa, 0.4, 0.8), 0, 0.01, 0));
+  eg.position.set(x, y, z);
+  group.add(eg);
+}
+electrode(lowerGroup, 0.10, -0.20,  0.00);
+electrode(lowerGroup, 0.10, -0.50,  0.00);
+electrode(lowerGroup, 0.10, -0.35,  0.05);
+
+// ── Buzzer ────────────────────────────────────────────────────
+const buzzerG = new THREE.Group();
+buzzerG.position.set(-0.12, 0.3, 0);
+buzzerG.add(cyl(0.018, 0.012, M.buzzer, 0, 0, 0));
+buzzerG.add(cyl(0.008, 0.005, mat(0xAA0000, 0.4, 0), 0, 0.009, 0));
+upperGroup.add(buzzerG);
+buzzerG.rotation.z = Math.PI / 2;
+
+// ── I2C Wires ─────────────────────────────────────────────────
+function wire(x1,y1,z1, x2,y2,z2, color=0x555577) {
+  const pts = [];
+  for (let i=0; i<=12; i++) {
+    const t = i/12;
+    pts.push(new THREE.Vector3(
+      x1+(x2-x1)*t,
+      y1+(y2-y1)*t + Math.sin(t*Math.PI)*0.04,
+      z1+(z2-z1)*t
+    ));
+  }
+  const curve = new THREE.CatmullRomCurve3(pts);
+  const geo   = new THREE.TubeGeometry(curve, 16, 0.004, 6, false);
+  const wm    = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color, roughness:0.8 }));
+  wm.castShadow = true;
+  return wm;
+}
+
+// ESP32 <-> IMU1 (SDA/SCL)
+upperGroup.add(wire(-0.13, 0.55, 0,  0.11, 0.45, 0.02, 0x4488cc));
+upperGroup.add(wire(-0.13, 0.55, 0,  0.11, 0.45,-0.02, 0x44aacc));
+// ESP32 <-> IMU2 (through elbow area)
+upperGroup.add(wire(-0.13, 0.55, 0.04,  -0.13, 0.10, 0.04, 0x4488cc));
+// ESP32 <-> EMG
+upperGroup.add(wire(-0.13, 0.48, 0,  -0.12, 0.30, 0.03, 0xcc4444));
+// IMU2 <-> lower
+lowerGroup.add(wire(-0.12,-0.55, 0,  0.10,-0.40, 0, 0x44cc88));
+// Electrode leads
+lowerGroup.add(wire(-0.12,-0.55, 0.02, 0.10,-0.20, 0, 0xcc6622));
+lowerGroup.add(wire(-0.12,-0.55, 0.00, 0.10,-0.50, 0, 0xcc6622));
+lowerGroup.add(wire(-0.12,-0.55,-0.02, 0.10,-0.35, 0.05, 0xcc6622));
+
+// ── Floor grid ────────────────────────────────────────────────
+const gridHelper = new THREE.GridHelper(8, 20, 0x222233, 0x1a1d27);
+gridHelper.position.y = -1.2;
+scene.add(gridHelper);
+
+// ── Orbit controls (manual) ──────────────────────────────────
+let isDragging = false, isRightDrag = false;
+let prevMouse  = { x: 0, y: 0 };
+let spherical  = { theta: 0.2, phi: 1.1, r: 4.5 };
+let panOffset  = { x: 0, y: 0.2 };
+
+function updateCamera() {
+  camera.position.set(
+    panOffset.x + spherical.r * Math.sin(spherical.phi) * Math.sin(spherical.theta),
+    panOffset.y + spherical.r * Math.cos(spherical.phi),
+    spherical.r * Math.sin(spherical.phi) * Math.cos(spherical.theta)
+  );
+  camera.lookAt(panOffset.x, panOffset.y, 0);
+}
+updateCamera();
+
+renderer.domElement.addEventListener('mousedown', e => {
+  isDragging    = true;
+  isRightDrag   = e.button === 2;
+  prevMouse     = { x: e.clientX, y: e.clientY };
+});
+window.addEventListener('mouseup', () => { isDragging = false; });
+window.addEventListener('mousemove', e => {
+  if (!isDragging) return;
+  const dx = (e.clientX - prevMouse.x) * 0.005;
+  const dy = (e.clientY - prevMouse.y) * 0.005;
+  if (isRightDrag) {
+    panOffset.x -= dx * 0.8;
+    panOffset.y += dy * 0.8;
+  } else {
+    spherical.theta -= dx;
+    spherical.phi    = Math.max(0.15, Math.min(Math.PI - 0.1, spherical.phi + dy));
+  }
+  prevMouse = { x: e.clientX, y: e.clientY };
+  updateCamera();
+});
+renderer.domElement.addEventListener('wheel', e => {
+  spherical.r = Math.max(1.5, Math.min(10, spherical.r + e.deltaY * 0.005));
+  updateCamera();
+});
+renderer.domElement.addEventListener('contextmenu', e => e.preventDefault());
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// ── Animation state ────────────────────────────────────────────
+let animating   = true;
+let exploded    = false;
+let animT       = 0;
+let elapsed     = 0;
+let calibrated  = false;
+let baseRMS     = 0;
+let calibSum    = 0;
+let calibN      = 0;
+let repCount    = 0;
+let aboveThresh = false;
+let lastRepT    = -99;
+let fatigue     = 0;
+const rmsBuffer = Array(50).fill(0);
+let rmsI        = 0;
+let speedMul    = 1.0;
+
+// Explode target positions
+const explodeTargets = {
+  imu1:  { x: 0.55, y: 0.45, z: 0 },
+  imu2:  { x: 0.50, y:-0.40, z: 0 },
+  esp32: { x:-0.55, y: 0.55, z: 0 },
+  emg:   { x:-0.55, y:-0.55, z: 0 },
+  buzzer:{ x:-0.42, y: 0.3,  z: 0 },
+};
+const normalPos = {
+  imu1:  { x: 0.11, y: 0.45, z: 0 },
+  imu2:  { x: 0.10, y:-0.40, z: 0 },
+  esp32: { x:-0.13, y: 0.55, z: 0 },
+  emg:   { x:-0.12, y:-0.55, z: 0 },
+  buzzer:{ x:-0.12, y: 0.3,  z: 0 },
+};
+
+function lerp(a, b, t) { return a + (b - a) * t; }
+
+function lerpPos(obj, target, speed) {
+  obj.position.x = lerp(obj.position.x, target.x, speed);
+  obj.position.y = lerp(obj.position.y, target.y, speed);
+  obj.position.z = lerp(obj.position.z, target.z, speed);
+}
+
+function toggleAnim() {
+  animating = !animating;
+  const btn = document.getElementById('btn-anim');
+  btn.textContent = animating ? '⏸ Pause' : '▶ Resume';
+  btn.className   = animating ? 'active' : '';
+}
+function toggleExplode() {
+  exploded = !exploded;
+  document.getElementById('btn-explode').className = exploded ? 'active' : '';
+}
+function resetCam() {
+  spherical = { theta: 0.2, phi: 1.1, r: 4.5 };
+  panOffset = { x: 0, y: 0.2 };
+  updateCamera();
+}
+
+document.getElementById('speed-sl').addEventListener('input', function() {
+  speedMul = parseFloat(this.value);
+  document.getElementById('speed-val').textContent = speedMul.toFixed(1) + '×';
+});
+
+// ── Render loop ───────────────────────────────────────────────
+let lastTime = performance.now();
+const FAT_COLORS = [0x1D9E75, 0xEF9F27, 0xE24B4A];
+
+function animate() {
+  requestAnimationFrame(animate);
+
+  const now   = performance.now();
+  const dt    = Math.min((now - lastTime) / 1000, 0.05);
+  lastTime    = now;
+
+  if (animating) {
+    animT   += dt * speedMul;
+    elapsed += dt * speedMul;
+  }
+
+  // Flex angle simulation
+  const phase    = (Math.sin(animT * 1.2) + 1) / 2;
+  const jointDeg = phase * 120;
+  const flexRad  = jointDeg * Math.PI / 180;
+  lowerArmPivot.rotation.z = flexRad;
+
+  // Simulated values
+  const emgRaw = (400 + phase * 1800 * 2) * (calibrated ? 1 + (elapsed - 10) / 80 * 0.4 : 1);
+  rmsBuffer[rmsI % 50] = emgRaw;
+  rmsI++;
+  const rms = Math.sqrt(rmsBuffer.reduce((s, v) => s + v * v, 0) / 50);
+
+  if (!calibrated) {
+    calibSum += rms; calibN++;
+    if (elapsed >= 10) {
+      baseRMS    = calibSum / calibN;
+      calibrated = true;
+    }
+  }
+
+  if (calibrated && baseRMS > 0) {
+    const ratio = rms / baseRMS;
+    fatigue = ratio > 1.7 ? 2 : ratio > 1.4 ? 1 : 0;
+  }
+
+  if (emgRaw > 2500 && !aboveThresh && elapsed - lastRepT > 0.8) {
+    aboveThresh = true; repCount++; lastRepT = elapsed;
+  }
+  if (emgRaw < 2300) aboveThresh = false;
+
+  // Explode / reassemble
+  const ep = exploded ? explodeTargets : normalPos;
+  const ls = exploded ? 0.04 : 0.10;
+  lerpPos(imu1Module,  ep.imu1,   ls);
+  lerpPos(imu2Module,  ep.imu2,   ls);
+  lerpPos(esp32Group,  ep.esp32,  ls);
+  lerpPos(emgGroup,    ep.emg,    ls);
+  lerpPos(buzzerG,     ep.buzzer, ls);
+
+  // Update LED color by fatigue
+  ledMesh.material.color.setHex(FAT_COLORS[fatigue]);
+  ledMesh.material.emissive = new THREE.Color(FAT_COLORS[fatigue]);
+  ledMesh.material.emissiveIntensity = 0.8;
+
+  // Update UI
+  document.getElementById('v-angle').textContent = jointDeg.toFixed(0) + '°';
+  document.getElementById('v-rms').textContent   = rms.toFixed(0);
+  document.getElementById('v-reps').textContent  = repCount;
+  document.getElementById('v-base').textContent  = calibrated ? baseRMS.toFixed(0) : '—';
+
+  const badge = document.getElementById('badge');
+  if (!calibrated) {
+    badge.className = 'badge normal';
+    badge.textContent = '● Calibrating ' + Math.max(0, (10 - elapsed)).toFixed(1) + 's';
+  } else {
+    badge.className = ['badge normal','badge early','badge high'][fatigue];
+    badge.textContent = ['● NORMAL','⚠ EARLY FATIGUE','● HIGH FATIGUE'][fatigue];
+  }
+
+  // Slow auto-rotation when not dragging
+  if (!isDragging && !exploded) {
+    spherical.theta += 0.002;
+    updateCamera();
+  }
+
+  renderer.render(scene, camera);
+}
+
+// Position upper arm group
+upperArmPivot.position.set(0, 0.2, 0);
+upperArmPivot.rotation.z = -0.25;  // slight tilt
+
+animate();
+</script>
+</body>
+</html>
